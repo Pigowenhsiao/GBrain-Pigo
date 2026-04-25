@@ -812,6 +812,29 @@ export const MIGRATIONS: Migration[] = [
       END $$;
     `,
   },
+  {
+    version: 25,
+    name: 'ollama_embedding_defaults_1024',
+    sql: `
+      UPDATE content_chunks
+         SET embedding = NULL,
+             embedded_at = NULL,
+             model = 'mxbai-embed-large:latest'
+       WHERE embedding IS NOT NULL;
+
+      ALTER TABLE content_chunks
+        ALTER COLUMN embedding TYPE vector(1024);
+
+      ALTER TABLE content_chunks
+        ALTER COLUMN model SET DEFAULT 'mxbai-embed-large:latest';
+
+      INSERT INTO config (key, value) VALUES ('embedding_model', 'mxbai-embed-large:latest')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+
+      INSERT INTO config (key, value) VALUES ('embedding_dimensions', '1024')
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+    `,
+  },
 ];
 
 export const LATEST_VERSION = MIGRATIONS.length > 0

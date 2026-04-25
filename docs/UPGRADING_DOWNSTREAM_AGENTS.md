@@ -365,17 +365,18 @@ type in Minions, and a plugin contract for host-repo subagent defs. None of the
 existing skills need surgery. The question for downstream agents is *how* to
 adopt the new runtime, not how to patch around a breaking change.
 
-### 1. Run a worker with an Anthropic key
+### 1. Run a worker with a configured LLM provider
 
 The subagent handlers (`subagent` and `subagent_aggregator`) are always
-registered on the worker. No separate opt-in flag — `ANTHROPIC_API_KEY` is
-the natural cost gate (no key, the SDK call fails on the first turn), and
-who-can-submit is already protected (`PROTECTED_JOB_NAMES` + trusted-submit:
-MCP callers get `permission_denied`; only `gbrain agent run` can insert
-these rows).
+registered on the worker. No separate opt-in flag. The natural cost gate is
+having a configured LLM provider, for example MiniMax via `MINIMAX_API_KEY`
+or a generic OpenAI-compatible path via `GBRAIN_LLM_*`. If no valid provider
+or key is configured, the first LLM turn fails. Who-can-submit is already
+protected (`PROTECTED_JOB_NAMES` + trusted-submit: MCP callers get
+`permission_denied`; only `gbrain agent run` can insert these rows).
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-... gbrain jobs work
+MINIMAX_API_KEY=your-key gbrain jobs work
 ```
 
 Worker startup prints:

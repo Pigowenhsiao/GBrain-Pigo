@@ -114,6 +114,20 @@ async function initPGLite(opts: { jsonOutput: boolean; apiKey: string | null; cu
     const config: GBrainConfig = {
       engine: 'pglite',
       database_path: dbPath,
+      embedding_provider: 'ollama',
+      embedding_model: 'mxbai-embed-large:latest',
+      embedding_dimensions: 1024,
+      embedding_base_url: 'http://127.0.0.1:11434/v1',
+      embedding_api_key: 'ollama-local',
+      llm_provider: 'openai-compatible',
+      llm_model: 'minimax/MiniMax-M2.7',
+      llm_base_url: 'https://api.minimaxi.chat/v1',
+      ...(process.env.MINIMAX_API_KEY ? { llm_api_key: process.env.MINIMAX_API_KEY } : {}),
+      llm_fallback_provider: 'openrouter',
+      llm_fallback_model: 'openai/gpt-oss-20b:free',
+      llm_fallback_base_url: 'https://openrouter.ai/api/v1',
+      ...(process.env.OPENROUTER_API_KEY ? { llm_fallback_api_key: process.env.OPENROUTER_API_KEY } : {}),
+      ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
       ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}),
     };
     saveConfig(config);
@@ -197,6 +211,20 @@ async function initPostgres(opts: { databaseUrl: string; jsonOutput: boolean; ap
     const config: GBrainConfig = {
       engine: 'postgres',
       database_url: databaseUrl,
+      embedding_provider: 'ollama',
+      embedding_model: 'mxbai-embed-large:latest',
+      embedding_dimensions: 1024,
+      embedding_base_url: 'http://127.0.0.1:11434/v1',
+      embedding_api_key: 'ollama-local',
+      llm_provider: 'openai-compatible',
+      llm_model: 'minimax/MiniMax-M2.7',
+      llm_base_url: 'https://api.minimaxi.chat/v1',
+      ...(process.env.MINIMAX_API_KEY ? { llm_api_key: process.env.MINIMAX_API_KEY } : {}),
+      llm_fallback_provider: 'openrouter',
+      llm_fallback_model: 'openai/gpt-oss-20b:free',
+      llm_fallback_base_url: 'https://openrouter.ai/api/v1',
+      ...(process.env.OPENROUTER_API_KEY ? { llm_fallback_api_key: process.env.OPENROUTER_API_KEY } : {}),
+      ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
       ...(opts.apiKey ? { openai_api_key: opts.apiKey } : {}),
     };
     saveConfig(config);

@@ -940,9 +940,9 @@ export async function registerBuiltinHandlers(worker: MinionWorker, engine: Brai
   }
 
   // v0.15 subagent handlers: always-on. Unlike shell (which needs an env
-  // flag because of RCE surface), subagent only calls the Anthropic API
-  // with the operator's own ANTHROPIC_API_KEY — no key, the SDK call
-  // fails immediately. Who-can-submit is already gated by
+  // flag because of RCE surface), subagent only calls the configured LLM
+  // provider with the operator's own credentials. No valid provider/key,
+  // the first LLM turn fails immediately. Who-can-submit is already gated by
   // PROTECTED_JOB_NAMES + TrustedSubmitOpts (MCP can't submit subagent
   // jobs; only the CLI path with allowProtectedSubmit can). No separate
   // cost-ceremony env flag needed.

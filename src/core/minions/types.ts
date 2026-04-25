@@ -378,7 +378,7 @@ export interface SubagentHandlerData {
   prompt: string;
   /** Optional subagent definition path (skills/subagents/*.md or plugin). */
   subagent_def?: string;
-  /** Anthropic model id. Defaults to sonnet at handler resolution time. */
+  /** LLM model id. Defaults to the configured handler provider/model. */
   model?: string;
   /** Max assistant turns before the loop fails with stop_reason='max_turns'. */
   max_turns?: number;
@@ -426,10 +426,10 @@ export interface ToolCtx {
 }
 
 /**
- * A tool the subagent can call. Names match Anthropic's constraint
- * `^[a-zA-Z0-9_-]{1,64}$` — no dots. The input_schema is the JSONSchema
- * shipped to the Anthropic Messages API verbatim; ToolDef is the single
- * Anthropic-compatible envelope, not an MCP McpToolDef (those have a
+ * A tool the subagent can call. Names match the OpenAI/Anthropic-compatible
+ * constraint `^[a-zA-Z0-9_-]{1,64}$` — no dots. The input_schema is the
+ * JSONSchema shipped to the active LLM tool-calling layer; ToolDef is the
+ * internal subagent tool envelope, not an MCP McpToolDef (those have a
  * different shape — ".inputSchema" vs ".input_schema").
  *
  * `idempotent: true` is required for the two-phase replay path: on resume,
@@ -445,7 +445,7 @@ export interface ToolDef {
 }
 
 /**
- * Anthropic content-block subset we persist in subagent_messages.content_blocks.
+ * Content-block subset we persist in subagent_messages.content_blocks.
  * This is structural — we don't gatekeep on unknown block types (future SDK
  * additions pass through). Use the string-literal discriminant on 'type'.
  */
@@ -457,7 +457,7 @@ export type ContentBlock =
 
 /** Stop reason reported to the caller when the subagent loop terminates. */
 export type SubagentStopReason =
-  | 'end_turn'    // Anthropic says end_turn and last message has no tool_use
+  | 'end_turn'    // final assistant turn has no tool_use
   | 'max_turns'   // hit max_turns budget before end_turn
   | 'refusal'     // detected via stop_reason + content shape
   | 'error';      // unrecoverable (empty response retry exhausted, etc.)

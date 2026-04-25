@@ -255,6 +255,19 @@ export interface EngineConfig {
   database_url?: string;
   database_path?: string;
   engine?: 'postgres' | 'pglite';
+  embedding_provider?: 'openai-compatible' | 'ollama';
+  embedding_model?: string;
+  embedding_dimensions?: number;
+  embedding_base_url?: string;
+  embedding_api_key?: string;
+  llm_provider?: 'openai-compatible' | 'ollama' | 'openrouter';
+  llm_model?: string;
+  llm_base_url?: string;
+  llm_api_key?: string;
+  llm_fallback_provider?: 'openai-compatible' | 'ollama' | 'openrouter';
+  llm_fallback_model?: string;
+  llm_fallback_base_url?: string;
+  llm_fallback_api_key?: string;
 }
 
 // Errors

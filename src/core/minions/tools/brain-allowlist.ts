@@ -58,8 +58,9 @@ export const BRAIN_TOOL_ALLOWLIST: ReadonlySet<string> = new Set([
   'put_page',
 ]);
 
-/** Matches Anthropic's tool-name constraint. No dots. */
-const ANTHROPIC_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+/** Matches common LLM tool-name constraints. No dots. */
+const TOOL_NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const ANTHROPIC_NAME_RE = TOOL_NAME_RE;
 
 function sanitizeToolName(opName: string): string {
   // Prefix with brain_ and replace any non-conforming char. For the v0.15
@@ -70,7 +71,7 @@ function sanitizeToolName(opName: string): string {
 }
 
 /**
- * Convert an Operation.params (ParamDef) map to an Anthropic-compatible
+ * Convert an Operation.params (ParamDef) map to a tool-call-compatible
  * JSONSchema.input_schema. Same shape MCP uses inline — ParamDef.type
  * narrows to a subset of JSONSchema types.
  */
@@ -161,8 +162,8 @@ export function buildBrainTools(opts: BuildBrainToolsOpts): ToolDef[] {
       : paramsToInputSchema(op);
 
     const toolName = sanitizeToolName(op.name);
-    if (!ANTHROPIC_NAME_RE.test(toolName)) {
-      throw new Error(`brain tool name ${toolName} does not match Anthropic constraint`);
+    if (!TOOL_NAME_RE.test(toolName)) {
+      throw new Error(`brain tool name ${toolName} does not match tool-name constraint`);
     }
 
     return {
@@ -221,5 +222,6 @@ export const __testing = {
   sanitizeToolName,
   paramsToInputSchema,
   namespacedPutPageSchema,
+  TOOL_NAME_RE,
   ANTHROPIC_NAME_RE,
 };

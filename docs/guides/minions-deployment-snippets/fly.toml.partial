@@ -3,7 +3,8 @@
 # Set secrets once (never commit them):
 #   fly secrets set DATABASE_URL='postgresql://user:pass@host:6543/db?prepare=false'
 #   fly secrets set GBRAIN_ALLOW_SHELL_JOBS=1   # only if submitting shell jobs
-#   fly secrets set ANTHROPIC_API_KEY=...       # optional
+#   fly secrets set MINIMAX_API_KEY=...         # optional primary LLM
+#   fly secrets set OPENROUTER_API_KEY=...      # optional fallback LLM
 #
 # Two-layer supervision: Fly restarts the VM on host events; the
 # `gbrain jobs supervisor` process restarts the worker on in-process

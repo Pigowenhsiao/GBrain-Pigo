@@ -29,6 +29,21 @@ export interface GBrainConfig {
   database_path?: string;
   openai_api_key?: string;
   anthropic_api_key?: string;
+  openrouter_api_key?: string;
+  minimax_api_key?: string;
+  embedding_provider?: 'openai-compatible' | 'ollama';
+  embedding_model?: string;
+  embedding_dimensions?: number;
+  embedding_base_url?: string;
+  embedding_api_key?: string;
+  llm_provider?: 'openai-compatible' | 'ollama' | 'openrouter';
+  llm_model?: string;
+  llm_base_url?: string;
+  llm_api_key?: string;
+  llm_fallback_provider?: 'openai-compatible' | 'ollama' | 'openrouter';
+  llm_fallback_model?: string;
+  llm_fallback_base_url?: string;
+  llm_fallback_api_key?: string;
   /**
    * Optional storage backend config (S3/Supabase/local). Shape matches
    * `StorageConfig` in `./storage.ts`. Typed as `unknown` here to avoid
@@ -52,11 +67,20 @@ export function loadConfig(): GBrainConfig | null {
   // Try env vars
   const dbUrl = process.env.GBRAIN_DATABASE_URL || process.env.DATABASE_URL;
 
-  if (!fileConfig && !dbUrl) return null;
+  const hasRuntimeConfig = !!(
+    dbUrl
+    || fileConfig
+    || process.env.GBRAIN_EMBEDDING_MODEL
+    || process.env.GBRAIN_LLM_MODEL
+    || process.env.OPENROUTER_API_KEY
+    || process.env.MINIMAX_API_KEY
+  );
+
+  if (!hasRuntimeConfig) return null;
 
   // Infer engine type if not explicitly set
   const inferredEngine: 'postgres' | 'pglite' = fileConfig?.engine
-    || (fileConfig?.database_path ? 'pglite' : 'postgres');
+    || (fileConfig?.database_path ? 'pglite' : 'pglite');
 
   // Merge: env vars override config file
   const merged = {
@@ -64,6 +88,23 @@ export function loadConfig(): GBrainConfig | null {
     engine: inferredEngine,
     ...(dbUrl ? { database_url: dbUrl } : {}),
     ...(process.env.OPENAI_API_KEY ? { openai_api_key: process.env.OPENAI_API_KEY } : {}),
+    ...(process.env.ANTHROPIC_API_KEY ? { anthropic_api_key: process.env.ANTHROPIC_API_KEY } : {}),
+    ...(process.env.OPENROUTER_API_KEY ? { openrouter_api_key: process.env.OPENROUTER_API_KEY } : {}),
+    ...(process.env.MINIMAX_API_KEY ? { minimax_api_key: process.env.MINIMAX_API_KEY } : {}),
+    ...(process.env.GBRAIN_EMBEDDING_PROVIDER ? { embedding_provider: process.env.GBRAIN_EMBEDDING_PROVIDER as GBrainConfig['embedding_provider'] } : {}),
+    ...(process.env.GBRAIN_EMBEDDING_MODEL ? { embedding_model: process.env.GBRAIN_EMBEDDING_MODEL } : {}),
+    ...(process.env.GBRAIN_EMBEDDING_DIMENSIONS ? { embedding_dimensions: parseInt(process.env.GBRAIN_EMBEDDING_DIMENSIONS, 10) } : {}),
+    ...(process.env.GBRAIN_EMBEDDING_BASE_URL ? { embedding_base_url: process.env.GBRAIN_EMBEDDING_BASE_URL } : {}),
+    ...(process.env.GBRAIN_EMBEDDING_API_KEY ? { embedding_api_key: process.env.GBRAIN_EMBEDDING_API_KEY } : {}),
+    ...(process.env.GBRAIN_LLM_PROVIDER ? { llm_provider: process.env.GBRAIN_LLM_PROVIDER as GBrainConfig['llm_provider'] } : {}),
+    ...(process.env.GBRAIN_LLM_MODEL ? { llm_model: process.env.GBRAIN_LLM_MODEL } : {}),
+    ...(process.env.GBRAIN_LLM_BASE_URL ? { llm_base_url: process.env.GBRAIN_LLM_BASE_URL } : {}),
+    ...(process.env.GBRAIN_LLM_API_KEY ? { llm_api_key: process.env.GBRAIN_LLM_API_KEY } : {}),
+    ...(!process.env.GBRAIN_LLM_API_KEY && process.env.MINIMAX_API_KEY ? { llm_api_key: process.env.MINIMAX_API_KEY } : {}),
+    ...(process.env.GBRAIN_LLM_FALLBACK_PROVIDER ? { llm_fallback_provider: process.env.GBRAIN_LLM_FALLBACK_PROVIDER as GBrainConfig['llm_fallback_provider'] } : {}),
+    ...(process.env.GBRAIN_LLM_FALLBACK_MODEL ? { llm_fallback_model: process.env.GBRAIN_LLM_FALLBACK_MODEL } : {}),
+    ...(process.env.GBRAIN_LLM_FALLBACK_BASE_URL ? { llm_fallback_base_url: process.env.GBRAIN_LLM_FALLBACK_BASE_URL } : {}),
+    ...(process.env.GBRAIN_LLM_FALLBACK_API_KEY ? { llm_fallback_api_key: process.env.GBRAIN_LLM_FALLBACK_API_KEY } : {}),
   };
   return merged as GBrainConfig;
 }
@@ -83,6 +124,19 @@ export function toEngineConfig(config: GBrainConfig): EngineConfig {
     engine: config.engine,
     database_url: config.database_url,
     database_path: config.database_path,
+    embedding_provider: config.embedding_provider,
+    embedding_model: config.embedding_model,
+    embedding_dimensions: config.embedding_dimensions,
+    embedding_base_url: config.embedding_base_url,
+    embedding_api_key: config.embedding_api_key,
+    llm_provider: config.llm_provider,
+    llm_model: config.llm_model,
+    llm_base_url: config.llm_base_url,
+    llm_api_key: config.llm_api_key,
+    llm_fallback_provider: config.llm_fallback_provider,
+    llm_fallback_model: config.llm_fallback_model,
+    llm_fallback_base_url: config.llm_fallback_base_url,
+    llm_fallback_api_key: config.llm_fallback_api_key,
   };
 }
 

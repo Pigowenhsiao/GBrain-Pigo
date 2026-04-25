@@ -12,12 +12,13 @@
  * all exercise real SQL.
  */
 
-import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeAll, afterAll, beforeEach, afterEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import {
   makeSubagentHandler,
   RateLeaseUnavailableError,
+  __testing,
   type MessagesClient,
 } from '../src/core/minions/handlers/subagent.ts';
 import type { ToolDef, MinionJobContext } from '../src/core/minions/types.ts';
@@ -42,6 +43,10 @@ beforeEach(async () => {
   await engine.executeRaw('DELETE FROM subagent_messages');
   await engine.executeRaw('DELETE FROM subagent_rate_leases');
   await engine.executeRaw('DELETE FROM minion_jobs');
+});
+
+afterEach(() => {
+  __testing.resetOpenAIClientFactory();
 });
 
 // ── FakeMessagesClient ──────────────────────────────────────
@@ -418,6 +423,87 @@ describe('subagent handler input validation', () => {
     const handler = makeSubagentHandler({ engine, client, toolRegistry: [tool] });
     const ctx = await makeCtx({ prompt: 'x', allowed_tools: ['real', 'ghost_tool'] });
     await expect(handler(ctx)).rejects.toThrow(/unknown tool/);
+  });
+});
+
+describe('openai-compatible message conversion', () => {
+  test('converts assistant tool_use and user tool_result blocks into OpenAI-compatible messages', () => {
+    const messages = __testing.toOpenAIMessages('system prompt', [
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'let me call a tool' } as any,
+          { type: 'tool_use', id: 'call_1', name: 'echo', input: { value: 'abc' } } as any,
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'call_1', content: { echoed: true } } as any,
+          { type: 'text', text: 'tool finished' } as any,
+        ],
+      },
+    ]);
+
+    expect(messages[0]).toMatchObject({ role: 'system', content: 'system prompt' });
+    expect(messages[1]).toMatchObject({ role: 'assistant', content: 'let me call a tool' });
+    expect((messages[1] as any).tool_calls).toHaveLength(1);
+    expect((messages[1] as any).tool_calls[0]).toMatchObject({
+      id: 'call_1',
+      type: 'function',
+      function: { name: 'echo', arguments: JSON.stringify({ value: 'abc' }) },
+    });
+    expect(messages[2]).toMatchObject({ role: 'tool', tool_call_id: 'call_1' });
+    expect((messages[2] as any).content).toContain('echoed');
+    expect(messages[3]).toMatchObject({ role: 'user', content: 'tool finished' });
+  });
+});
+
+describe('openai-compatible fallback behavior', () => {
+  test('falls back to secondary provider when primary call fails', async () => {
+    const calls: Array<{ baseURL: string; apiKey: string; model: string }> = [];
+
+    __testing.setOpenAIClientFactory(((baseURL: string, apiKey: string) => ({
+      chat: {
+        completions: {
+          create: async (params: any) => {
+            calls.push({ baseURL, apiKey, model: params.model });
+            if (baseURL === 'https://api.minimaxi.chat/v1') {
+              throw new Error('primary failed');
+            }
+            return {
+              choices: [{ message: { content: 'fallback ok', tool_calls: [] } }],
+              usage: { prompt_tokens: 11, completion_tokens: 7 },
+            };
+          },
+        },
+      },
+    })) as any);
+
+    const result = await __testing.runOpenAICompatibleTurn({
+      runtime: {
+        provider: 'openai-compatible',
+        model: 'minimax/MiniMax-M2.7',
+        baseURL: 'https://api.minimaxi.chat/v1',
+        apiKey: 'minimax-key',
+        fallback: {
+          provider: 'openrouter',
+          model: 'openai/gpt-oss-20b:free',
+          baseURL: 'https://openrouter.ai/api/v1',
+          apiKey: 'openrouter-key',
+        },
+      },
+      model: 'minimax/MiniMax-M2.7',
+      systemPrompt: 'system prompt',
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' } as any] }],
+      tools: [],
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatchObject({ baseURL: 'https://api.minimaxi.chat/v1', apiKey: 'minimax-key', model: 'minimax/MiniMax-M2.7' });
+    expect(calls[1]).toMatchObject({ baseURL: 'https://openrouter.ai/api/v1', apiKey: 'openrouter-key', model: 'openai/gpt-oss-20b:free' });
+    expect(result.content).toEqual([{ type: 'text', text: 'fallback ok' }]);
+    expect(result.usage).toMatchObject({ input_tokens: 11, output_tokens: 7 });
   });
 });
 

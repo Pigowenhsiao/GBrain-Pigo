@@ -9,7 +9,7 @@
  * terminal. When we claim, all N child_done messages are already in
  * minion_inbox.
  *
- * The aggregator does NOT re-call Anthropic in v0.15. It reads child
+ * The aggregator does NOT re-call an LLM in v0.15. It reads child
  * results from child_done messages, builds a markdown summary, and
  * returns it as the handler result. If children produced brain pages
  * under wiki/agents/<child_id>/..., those are referenced by slug — not

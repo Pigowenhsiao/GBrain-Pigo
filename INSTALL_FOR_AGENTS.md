@@ -31,17 +31,74 @@ restart the shell or add the PATH export to the shell profile.
 > aborts with `Aborted()` when it opens PGLite. Use the `git clone + bun link` path
 > above. Tracking issue: [#218](https://github.com/garrytan/gbrain/issues/218).
 
-## Step 2: API Keys
+## Step 2: Local-first LLM setup
 
-Ask the user for these:
+For a local-machine install, prefer this stack:
+
+- **Embedding**: local Ollama
+- **Primary LLM**: MiniMax
+- **Fallback LLM**: OpenRouter
+
+Ask the user for these only if needed:
 
 ```bash
-export OPENAI_API_KEY=sk-...          # required for vector search
-export ANTHROPIC_API_KEY=sk-ant-...   # optional, improves search quality
+export MINIMAX_API_KEY=your_key_here          # primary LLM path
+export OPENROUTER_API_KEY=your_key_here       # optional fallback
 ```
 
-Save to shell profile or `.env`. Without OpenAI, keyword search still works.
-Without Anthropic, search works but skips query expansion.
+If Ollama is already running locally, no cloud embedding key is required. The default
+embedding path is:
+
+```bash
+export GBRAIN_EMBEDDING_PROVIDER=ollama
+export GBRAIN_EMBEDDING_MODEL=mxbai-embed-large:latest
+export GBRAIN_EMBEDDING_DIMENSIONS=1024
+export GBRAIN_EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1
+export GBRAIN_EMBEDDING_API_KEY=ollama-local
+```
+
+Optional explicit LLM overrides:
+
+```bash
+export GBRAIN_LLM_PROVIDER=openai-compatible
+export GBRAIN_LLM_MODEL=minimax/MiniMax-M2.7
+export GBRAIN_LLM_BASE_URL=https://api.minimaxi.chat/v1
+export GBRAIN_LLM_FALLBACK_PROVIDER=openrouter
+export GBRAIN_LLM_FALLBACK_MODEL=openai/gpt-oss-20b:free
+export GBRAIN_LLM_FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+```
+
+Save to shell profile or `.env`.
+
+### Local-machine quickstart checklist
+
+When the user's stated goal is "install on my own machine", prefer this order:
+
+```bash
+# Bun
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"
+
+# GBrain
+cd ~/gbrain
+bun install
+bun link
+
+# Ollama embeddings
+ollama pull mxbai-embed-large:latest
+curl http://127.0.0.1:11434/api/tags
+
+# Primary/fallback LLM
+export MINIMAX_API_KEY=your_key_here
+export OPENROUTER_API_KEY=your_key_here   # optional
+
+# Local brain
+gbrain init
+gbrain doctor --json
+```
+
+If the user is on one machine and does not explicitly ask for remote access, do not push
+Supabase first. PGLite is the correct default.
 
 ## Step 3: Create the Brain
 
@@ -49,6 +106,10 @@ Without Anthropic, search works but skips query expansion.
 gbrain init                           # PGLite, no server needed
 gbrain doctor --json                  # verify all checks pass
 ```
+
+For a local-machine install, PGLite is the correct default. Do not start with
+Supabase unless the user explicitly wants multi-device / remote access or already
+has a managed Postgres setup.
 
 The user's markdown files (notes, docs, brain repo) are SEPARATE from this tool repo.
 Ask the user where their files are, or create a new brain repo:
@@ -67,6 +128,13 @@ NOT inside ~/gbrain.
 gbrain import ~/brain/ --no-embed     # import markdown files
 gbrain embed --stale                  # generate vector embeddings
 gbrain query "key themes across these documents?"
+```
+
+If the local install uses Ollama embeddings, verify Ollama is reachable before blaming
+GBrain:
+
+```bash
+curl http://127.0.0.1:11434/api/tags
 ```
 
 ## Step 4.5: Wire the Knowledge Graph

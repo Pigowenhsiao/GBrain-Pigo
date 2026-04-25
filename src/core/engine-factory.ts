@@ -6,7 +6,7 @@ import type { EngineConfig } from './types.ts';
  * Uses dynamic imports so PGLite WASM is never loaded for Postgres users.
  */
 export async function createEngine(config: EngineConfig): Promise<BrainEngine> {
-  const engineType = config.engine || 'postgres';
+  const engineType = config.engine || 'pglite';
 
   switch (engineType) {
     case 'pglite': {

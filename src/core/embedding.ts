@@ -1,27 +1,80 @@
 /**
  * Embedding Service
- * Ported from production Ruby implementation (embedding_service.rb, 190 LOC)
  *
- * OpenAI text-embedding-3-large at 1536 dimensions.
- * Retry with exponential backoff (4s base, 120s cap, 5 retries).
- * 8000 character input truncation.
+ * Default path is local Ollama using the OpenAI-compatible endpoint.
+ * This keeps the hot path local while allowing downstream installs to
+ * override provider/model/baseURL/dimensions via config or env.
  */
 
 import OpenAI from 'openai';
+import { loadConfig } from './config.ts';
 
-const MODEL = 'text-embedding-3-large';
-const DIMENSIONS = 1536;
+const DEFAULT_PROVIDER = 'ollama';
+const DEFAULT_MODEL = 'mxbai-embed-large:latest';
+const DEFAULT_DIMENSIONS = 1024;
+const DEFAULT_BASE_URL = 'http://127.0.0.1:11434/v1';
+const DEFAULT_API_KEY = 'ollama-local';
 const MAX_CHARS = 8000;
 const MAX_RETRIES = 5;
 const BASE_DELAY_MS = 4000;
 const MAX_DELAY_MS = 120000;
 const BATCH_SIZE = 100;
 
-let client: OpenAI | null = null;
+interface RuntimeEmbeddingConfig {
+  provider: 'openai-compatible' | 'ollama';
+  model: string;
+  dimensions: number;
+  baseURL: string;
+  apiKey: string;
+}
 
-function getClient(): OpenAI {
-  if (!client) {
-    client = new OpenAI();
+let client: OpenAI | null = null;
+let clientKey = '';
+
+function getRuntimeConfig(): RuntimeEmbeddingConfig {
+  const config = loadConfig();
+
+  const provider = (config?.embedding_provider
+    || process.env.GBRAIN_EMBEDDING_PROVIDER
+    || DEFAULT_PROVIDER) as RuntimeEmbeddingConfig['provider'];
+
+  const model = config?.embedding_model
+    || process.env.GBRAIN_EMBEDDING_MODEL
+    || DEFAULT_MODEL;
+
+  const dimensions = Number(
+    config?.embedding_dimensions
+    || process.env.GBRAIN_EMBEDDING_DIMENSIONS
+    || DEFAULT_DIMENSIONS,
+  );
+
+  const baseURL = config?.embedding_base_url
+    || process.env.GBRAIN_EMBEDDING_BASE_URL
+    || (provider === 'ollama' ? DEFAULT_BASE_URL : 'https://api.openai.com/v1');
+
+  const apiKey = config?.embedding_api_key
+    || process.env.GBRAIN_EMBEDDING_API_KEY
+    || (provider === 'ollama'
+      ? DEFAULT_API_KEY
+      : (config?.openai_api_key || process.env.OPENAI_API_KEY || DEFAULT_API_KEY));
+
+  return {
+    provider,
+    model,
+    dimensions,
+    baseURL,
+    apiKey,
+  };
+}
+
+function getClient(cfg: RuntimeEmbeddingConfig): OpenAI {
+  const nextKey = `${cfg.baseURL}::${cfg.apiKey}`;
+  if (!client || clientKey !== nextKey) {
+    client = new OpenAI({
+      apiKey: cfg.apiKey,
+      baseURL: cfg.baseURL,
+    });
+    clientKey = nextKey;
   }
   return client;
 }
@@ -33,11 +86,6 @@ export async function embed(text: string): Promise<Float32Array> {
 }
 
 export interface EmbedBatchOptions {
-  /**
-   * Optional callback fired after each 100-item sub-batch completes.
-   * CLI wrappers tick a reporter; Minion handlers can call
-   * job.updateProgress here instead of hooking the per-page callback.
-   */
   onBatchComplete?: (done: number, total: number) => void;
 }
 
@@ -47,11 +95,11 @@ export async function embedBatch(
 ): Promise<Float32Array[]> {
   const truncated = texts.map(t => t.slice(0, MAX_CHARS));
   const results: Float32Array[] = [];
+  const cfg = getRuntimeConfig();
 
-  // Process in batches of BATCH_SIZE
   for (let i = 0; i < truncated.length; i += BATCH_SIZE) {
     const batch = truncated.slice(i, i + BATCH_SIZE);
-    const batchResults = await embedBatchWithRetry(batch);
+    const batchResults = await embedBatchWithRetry(cfg, batch);
     results.push(...batchResults);
     options.onBatchComplete?.(results.length, truncated.length);
   }
@@ -59,22 +107,21 @@ export async function embedBatch(
   return results;
 }
 
-async function embedBatchWithRetry(texts: string[]): Promise<Float32Array[]> {
+async function embedBatchWithRetry(cfg: RuntimeEmbeddingConfig, texts: string[]): Promise<Float32Array[]> {
   for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
     try {
-      const response = await getClient().embeddings.create({
-        model: MODEL,
+      const response = await getClient(cfg).embeddings.create({
+        model: cfg.model,
         input: texts,
-        dimensions: DIMENSIONS,
+        dimensions: cfg.dimensions,
+        encoding_format: 'float',
       });
 
-      // Sort by index to maintain order
       const sorted = response.data.sort((a, b) => a.index - b.index);
       return sorted.map(d => new Float32Array(d.embedding));
     } catch (e: unknown) {
       if (attempt === MAX_RETRIES - 1) throw e;
 
-      // Check for rate limit with Retry-After header
       let delay = exponentialDelay(attempt);
 
       if (e instanceof OpenAI.APIError && e.status === 429) {
@@ -91,7 +138,6 @@ async function embedBatchWithRetry(texts: string[]): Promise<Float32Array[]> {
     }
   }
 
-  // Should not reach here
   throw new Error('Embedding failed after all retries');
 }
 
@@ -104,4 +150,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
-export { MODEL as EMBEDDING_MODEL, DIMENSIONS as EMBEDDING_DIMENSIONS };
+export function getEmbeddingRuntimeSummary(): RuntimeEmbeddingConfig {
+  return getRuntimeConfig();
+}
+
+export const EMBEDDING_PROVIDER = DEFAULT_PROVIDER;
+export const EMBEDDING_MODEL = DEFAULT_MODEL;
+export const EMBEDDING_DIMENSIONS = DEFAULT_DIMENSIONS;

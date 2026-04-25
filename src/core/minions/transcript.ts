@@ -2,7 +2,7 @@
  * Render a subagent conversation to markdown.
  *
  * Two inputs:
- *  - subagent_messages rows (persisted Anthropic message-block arrays)
+ *  - subagent_messages rows (persisted subagent message-block arrays)
  *  - subagent_tool_executions rows (two-phase tool ledger — used to show
  *    tool outputs alongside the model's tool_use calls)
  *

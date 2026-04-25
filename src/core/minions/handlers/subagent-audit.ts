@@ -5,7 +5,7 @@
  *   - submission: one line per subagent job submit (mirrors shell-audit).
  *   - heartbeat:  one line per LLM turn boundary (started / completed) so
  *                 `gbrain agent logs <job> --follow` has fresh content to
- *                 show during long Anthropic calls. Without these, a
+ *                 show during long LLM calls. Without these, a
  *                 30-second model call produces zero output between turns
  *                 and --follow looks frozen.
  *

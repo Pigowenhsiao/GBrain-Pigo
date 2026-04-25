@@ -39,9 +39,137 @@ the full doc map, use `llms.txt` at the same URL root.
 
 ```bash
 git clone https://github.com/garrytan/gbrain.git && cd gbrain && bun install && bun link
-gbrain init                     # local brain, ready in 2 seconds
-gbrain import ~/notes/          # index your markdown
+export MINIMAX_API_KEY=your_key_here    # primary LLM path
+export OPENROUTER_API_KEY=your_key_here # optional fallback
+gbrain init                             # local brain, ready in 2 seconds
+gbrain import ~/notes/                  # index your markdown
 gbrain query "what themes show up across my notes?"
+```
+
+### Local machine install (recommended default)
+
+If your goal is to run GBrain on your own machine, the simplest stable setup is:
+
+- **Engine**: PGLite
+- **Embedding**: local Ollama (`mxbai-embed-large:latest`)
+- **Primary LLM**: MiniMax
+- **Fallback**: OpenRouter
+
+That gives you:
+- no local Postgres server to manage
+- local embedding by default
+- a primary remote reasoning model
+- a cheap fallback path when the primary LLM fails
+
+Quick local prerequisites:
+
+```bash
+ollama pull mxbai-embed-large:latest
+curl http://127.0.0.1:11434/api/tags
+```
+
+Then run `gbrain init`. The default config written by init now matches this local-first layout.
+
+### Local quickstart checklist
+
+Use this when the goal is: install on one machine, keep setup simple, get to a working brain fast.
+
+```bash
+# 1. Install Bun
+curl -fsSL https://bun.sh/install | bash
+export PATH="$HOME/.bun/bin:$PATH"
+
+# 2. Clone + install GBrain
+git clone https://github.com/garrytan/gbrain.git ~/gbrain
+cd ~/gbrain
+bun install
+bun link
+
+# 3. Install / start Ollama, then pull the embedding model
+ollama pull mxbai-embed-large:latest
+curl http://127.0.0.1:11434/api/tags
+
+# 4. Set LLM keys
+export MINIMAX_API_KEY=your_key_here
+export OPENROUTER_API_KEY=your_key_here   # optional fallback
+
+# 5. Initialize the local brain
+gbrain init
+
+# 6. Verify install
+gbrain doctor --json
+
+# 7. Create or point to a markdown repo
+mkdir -p ~/brain
+
+# 8. Import + embed
+gbrain import ~/brain --no-embed
+gbrain embed --stale
+
+# 9. Smoke query
+gbrain query "what themes show up across my notes?"
+```
+
+If step 8 fails, check the local embedding endpoint first:
+
+```bash
+curl http://127.0.0.1:11434/api/tags
+```
+
+If the user only wants one-machine local use, stay on **PGLite**. Move to Supabase later only if they need multi-device access, remote workers, or more scale.
+
+For the concrete local-machine path, see:
+- [`docs/LOCAL_INSTALL_MINIMAX_OLLAMA.md`](docs/LOCAL_INSTALL_MINIMAX_OLLAMA.md)
+
+### LLM configuration (MiniMax first, OpenRouter fallback)
+
+GBrain now supports OpenAI-compatible LLMs as the main path for query expansion and subagents.
+A practical default is:
+
+- **Embedding**: local Ollama
+- **Primary LLM**: MiniMax
+- **Fallback LLM**: OpenRouter
+
+#### Environment variables
+
+```bash
+export GBRAIN_EMBEDDING_PROVIDER=ollama
+export GBRAIN_EMBEDDING_MODEL=mxbai-embed-large:latest
+export GBRAIN_EMBEDDING_DIMENSIONS=1024
+export GBRAIN_EMBEDDING_BASE_URL=http://127.0.0.1:11434/v1
+export GBRAIN_EMBEDDING_API_KEY=ollama-local
+
+export GBRAIN_LLM_PROVIDER=openai-compatible
+export GBRAIN_LLM_MODEL=minimax/MiniMax-M2.7
+export GBRAIN_LLM_BASE_URL=https://api.minimaxi.chat/v1
+export MINIMAX_API_KEY=your_minimax_key
+
+export GBRAIN_LLM_FALLBACK_PROVIDER=openrouter
+export GBRAIN_LLM_FALLBACK_MODEL=openai/gpt-oss-20b:free
+export GBRAIN_LLM_FALLBACK_BASE_URL=https://openrouter.ai/api/v1
+export OPENROUTER_API_KEY=your_openrouter_key
+```
+
+#### Equivalent config.json
+
+```json
+{
+  "engine": "pglite",
+  "database_path": "~/.gbrain/gbrain.db",
+  "embedding_provider": "ollama",
+  "embedding_model": "mxbai-embed-large:latest",
+  "embedding_dimensions": 1024,
+  "embedding_base_url": "http://127.0.0.1:11434/v1",
+  "embedding_api_key": "ollama-local",
+  "llm_provider": "openai-compatible",
+  "llm_model": "minimax/MiniMax-M2.7",
+  "llm_base_url": "https://api.minimaxi.chat/v1",
+  "llm_api_key": "YOUR_MINIMAX_API_KEY",
+  "llm_fallback_provider": "openrouter",
+  "llm_fallback_model": "openai/gpt-oss-20b:free",
+  "llm_fallback_base_url": "https://openrouter.ai/api/v1",
+  "llm_fallback_api_key": "YOUR_OPENROUTER_API_KEY"
+}
 ```
 
 **Do NOT use `bun install -g github:garrytan/gbrain`.** Bun blocks the top-level
@@ -253,7 +381,7 @@ gbrain agent run "analyze every page" \
 gbrain agent logs 1247 --follow --since 5m
 ```
 
-Durability is the point: every Anthropic turn commits to `subagent_messages`, every tool call to `subagent_tool_executions`. Worker kills, OpenClaw crashes, timeouts — all resumable. Host repos (your OpenClaw, etc.) ship their own subagent definitions via `GBRAIN_PLUGIN_PATH` + a `gbrain.plugin.json` manifest: see [`docs/guides/plugin-authors.md`](docs/guides/plugin-authors.md). Requires `ANTHROPIC_API_KEY` on the worker.
+Durability is the point: every subagent turn commits to `subagent_messages`, every tool call to `subagent_tool_executions`. Worker kills, OpenClaw crashes, timeouts, all resumable. Host repos (your OpenClaw, etc.) ship their own subagent definitions via `GBRAIN_PLUGIN_PATH` + a `gbrain.plugin.json` manifest: see [`docs/guides/plugin-authors.md`](docs/guides/plugin-authors.md). `gbrain agent run` now supports OpenAI-compatible LLMs as the primary path, including MiniMax via `MINIMAX_API_KEY` or `GBRAIN_LLM_*`, with OpenRouter fallback when configured.
 
 ## Skillify: say "skillify it!" and the bug becomes structurally impossible to repeat
 

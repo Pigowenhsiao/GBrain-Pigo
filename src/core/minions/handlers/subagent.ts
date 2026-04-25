@@ -1,7 +1,7 @@
 /**
  * Subagent LLM-loop handler (v0.15).
  *
- * Runs one Anthropic Messages API conversation with tool use. The loop is
+ * Runs one durable LLM conversation with tool use. The loop is
  * crash-resumable: subagent_messages + subagent_tool_executions together
  * are the single source of truth about where the conversation is. On
  * resume after a worker kill, we load all committed rows, trust any tool
@@ -14,17 +14,18 @@
  *     renewable error so the worker re-claims.
  *   - dual-signal abort wiring (ctx.signal + ctx.shutdownSignal) drains
  *     the in-flight call and commits whatever turns are already persisted.
- *   - Anthropic prompt cache markers on system + tools blocks.
+ *   - prompt/tool metadata shaping for the active provider.
  *   - token rollup via ctx.updateTokens per turn.
  *
  * NOT in v0.15: refusal detection, stop_reason=max_tokens partial
  * recovery, parallel tool-use dispatch (runs tools sequentially; the
- * Messages API allows parallel tool_use blocks and the replay tolerates
+ * Modern tool-calling APIs allow parallel tool_use blocks and the replay tolerates
  * them, but v1 dispatches serially for simplicity). All three are tracked
  * as P2 items in the plan file.
  */
 
 import Anthropic from '@anthropic-ai/sdk';
+import OpenAI from 'openai';
 import type { MinionJobContext, MinionJob } from '../types.ts';
 import type {
   ContentBlock,
@@ -36,6 +37,7 @@ import type {
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import { loadConfig } from '../../config.ts';
+import { createOpenAICompatibleClient, getLlmRuntimeConfig } from '../../llm-client.ts';
 import { buildBrainTools, filterAllowedTools } from '../tools/brain-allowlist.ts';
 import {
   acquireLease,
@@ -49,33 +51,31 @@ import {
 
 // ── Defaults ────────────────────────────────────────────────
 
-const DEFAULT_MODEL = 'claude-sonnet-4-6';
+const DEFAULT_MODEL = 'minimax/MiniMax-M2.7';
 const DEFAULT_MAX_TURNS = 20;
-const DEFAULT_RATE_KEY = 'anthropic:messages';
-const DEFAULT_MAX_CONCURRENT = Number(process.env.GBRAIN_ANTHROPIC_MAX_INFLIGHT ?? '8');
+const DEFAULT_RATE_KEY = 'llm:messages';
+const DEFAULT_MAX_CONCURRENT = Number(process.env.GBRAIN_LLM_MAX_INFLIGHT ?? process.env.GBRAIN_ANTHROPIC_MAX_INFLIGHT ?? '8');
 const DEFAULT_LEASE_TTL_MS = 120_000;
 const DEFAULT_SYSTEM = 'You are a helpful assistant running as a gbrain subagent.';
+let openAIClientFactory = createOpenAICompatibleClient;
 
 // ── Injectable surfaces (for tests) ─────────────────────────
 
 /**
- * Anthropic Messages client. The real Anthropic SDK implements this
- * structurally; tests can substitute a mock without the SDK import.
+ * Message client interface. The Anthropic SDK implements this structurally,
+ * and tests can substitute a mock without a real SDK call.
  */
 export interface MessagesClient {
-  create(params: Anthropic.MessageCreateParamsNonStreaming, opts?: { signal?: AbortSignal }): Promise<Anthropic.Message>;
+  create(params: unknown, opts?: { signal?: AbortSignal }): Promise<unknown>;
 }
 
 export interface SubagentDeps {
   /** Engine for DB-backed ops (tools + message persistence + rate leases). */
   engine: BrainEngine;
-  /** Anthropic client. Defaults to the SDK-constructed client. */
+  /** Generic LLM client. Defaults to provider-resolved client. */
   client?: MessagesClient;
   /**
-   * Anthropic SDK constructor. Defaults to `() => new Anthropic()`.
-   * Overridable in tests so the factory default-client branch is
-   * exercisable without an ANTHROPIC_API_KEY or a real API call.
-   * When `deps.client` is provided, this is unused.
+   * Anthropic SDK constructor. Retained for backward compatibility in tests.
    */
   makeAnthropic?: () => Anthropic;
   /** Config (MCP, brain, etc.). Defaults to loadConfig(). */
@@ -121,20 +121,39 @@ interface PersistedToolExec {
 /**
  * Build a subagent handler bound to a specific engine. `registerBuiltin
  * Handlers` wires this up as `worker.register('subagent', handler)` at
- * worker startup. Always registered — `ANTHROPIC_API_KEY` is the natural
- * cost gate and `PROTECTED_JOB_NAMES` gates submission.
+ * worker startup. Always registered. The natural cost gate is having a
+ * configured LLM provider, and `PROTECTED_JOB_NAMES` gates submission.
  */
 export function makeSubagentHandler(deps: SubagentDeps) {
   const engine = deps.engine;
-  // sdk.messages IS the MessagesClient-shaped object. The v0.16.0 bug was
-  // casting new Anthropic() (top level) to MessagesClient, but .create()
-  // lives at sdk.messages.create. Assigning sdk.messages directly gets the
-  // right object; JS method-call semantics preserve `this` at the call
-  // site (subagent.ts invokes client.create(...) with client === sdk.messages).
+  const config = deps.config ?? loadConfig() ?? ({ engine: 'pglite' } as GBrainConfig);
+  const llmRuntime = getLlmRuntimeConfig();
   const makeAnthropic = deps.makeAnthropic ?? (() => new Anthropic());
-  const client: MessagesClient = deps.client ?? makeAnthropic().messages;
-  const config = deps.config ?? loadConfig() ?? ({ engine: 'postgres' } as GBrainConfig);
-  const rateLeaseKey = deps.rateLeaseKey ?? DEFAULT_RATE_KEY;
+  const provider = llmRuntime.provider;
+  const shouldUseInjectedAnthropic = !deps.client && !!deps.makeAnthropic;
+  const client: MessagesClient = deps.client ?? (shouldUseInjectedAnthropic
+    ? makeAnthropic().messages
+    : (provider === 'openai-compatible' || provider === 'ollama' || provider === 'openrouter'
+      ? ({
+          create: async (params: unknown, opts?: { signal?: AbortSignal }) => {
+            const p = params as {
+              model: string;
+              systemPrompt: string;
+              messages: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }>;
+              tools: ToolDef[];
+            };
+            return await runOpenAICompatibleTurn({
+              runtime: llmRuntime,
+              model: p.model,
+              systemPrompt: p.systemPrompt,
+              messages: p.messages,
+              tools: p.tools,
+              signal: opts?.signal,
+            });
+          },
+        } as MessagesClient)
+      : makeAnthropic().messages));
+  const rateLeaseKey = deps.rateLeaseKey ?? `${provider}:messages`;
   const maxConcurrent = deps.maxConcurrent ?? DEFAULT_MAX_CONCURRENT;
   const leaseTtlMs = deps.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
 
@@ -172,10 +191,10 @@ export function makeSubagentHandler(deps: SubagentDeps) {
     const priorTools = await loadPriorTools(engine, ctx.id);
     const priorToolByUseId = new Map(priorTools.map(t => [t.tool_use_id, t]));
 
-    // Rebuild the Anthropic messages array from persisted rows.
-    const anthroMessages: Anthropic.MessageParam[] = priorMessages.length > 0
-      ? priorMessages.map(m => ({ role: m.role, content: m.content_blocks as any }))
-      : [{ role: 'user', content: data.prompt }];
+    // Rebuild the generic conversation array from persisted rows.
+    const conversation: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }> = priorMessages.length > 0
+      ? priorMessages.map(m => ({ role: m.role, content: m.content_blocks }))
+      : [{ role: 'user', content: [{ type: 'text', text: data.prompt }] }];
 
     // If we had no prior messages, persist the seed user message.
     let nextMessageIdx = priorMessages.length;
@@ -281,7 +300,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
           content_blocks: synthesizedResults,
           tokens_in: null, tokens_out: null, tokens_cache_read: null, tokens_cache_create: null, model: null,
         });
-        anthroMessages.push({ role: 'user', content: synthesizedResults as any });
+        conversation.push({ role: 'user', content: synthesizedResults });
       }
     }
 
@@ -307,7 +326,15 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         throw new RateLeaseUnavailableError(rateLeaseKey, lease.activeCount, lease.maxConcurrent);
       }
 
-      let assistantMsg: Anthropic.Message;
+      let assistantMsg: {
+        content: ContentBlock[];
+        usage?: {
+          input_tokens?: number;
+          output_tokens?: number;
+          cache_read_input_tokens?: number;
+          cache_creation_input_tokens?: number;
+        };
+      };
       const turnIdx = assistantTurns;
       const t0 = Date.now();
       logSubagentHeartbeat({ job_id: ctx.id, event: 'llm_call_started', turn_idx: turnIdx });
@@ -316,32 +343,24 @@ export function makeSubagentHandler(deps: SubagentDeps) {
       // covers the whole request. A mid-call renewal loop would add
       // complexity; for v0.15 we lean on the 120s TTL + abort-on-signal.
       try {
-        const params: Anthropic.MessageCreateParamsNonStreaming = {
+        const params = {
           model,
           max_tokens: 4096,
-          system: [
-            { type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } },
-          ] as any,
-          messages: anthroMessages,
-          ...(toolDefs.length > 0
-            ? {
-                tools: toolDefs.map((t, i) => {
-                  const def: any = {
-                    name: t.name,
-                    description: t.description,
-                    input_schema: t.input_schema,
-                  };
-                  // Cache only the last tool def — Anthropic treats cache_control
-                  // as "cache everything up to and including this block".
-                  if (i === toolDefs.length - 1) def.cache_control = { type: 'ephemeral' };
-                  return def;
-                }),
-              }
-            : {}),
+          systemPrompt,
+          messages: conversation,
+          tools: toolDefs,
         };
 
         const combinedSignal = mergeSignals(ctx.signal, ctx.shutdownSignal);
-        assistantMsg = await client.create(params, { signal: combinedSignal });
+        assistantMsg = await client.create(params, { signal: combinedSignal }) as {
+          content: ContentBlock[];
+          usage?: {
+            input_tokens?: number;
+            output_tokens?: number;
+            cache_read_input_tokens?: number;
+            cache_creation_input_tokens?: number;
+          };
+        };
       } catch (err) {
         // Release lease eagerly on error so we don't starve capacity.
         await releaseLease(engine, lease.leaseId!).catch(() => {});
@@ -393,7 +412,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         tokens_cache_create: cacheCreate,
         model,
       });
-      anthroMessages.push({ role: 'assistant', content: blocks as any });
+      conversation.push({ role: 'assistant', content: blocks });
       assistantTurns++;
 
       // 4. Collect tool_use blocks. If none, we're done.
@@ -528,7 +547,7 @@ export function makeSubagentHandler(deps: SubagentDeps) {
         tokens_cache_create: null,
         model: null,
       });
-      anthroMessages.push({ role: 'user', content: toolResults as any });
+      conversation.push({ role: 'user', content: toolResults });
     }
 
     return {
@@ -666,6 +685,139 @@ function asStringIfNotObject(value: unknown): string {
   }
 }
 
+async function runOpenAICompatibleTurn(args: {
+  runtime: ReturnType<typeof getLlmRuntimeConfig>;
+  model: string;
+  systemPrompt: string;
+  messages: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }>;
+  tools: ToolDef[];
+  signal?: AbortSignal;
+}): Promise<{
+  content: ContentBlock[];
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    cache_read_input_tokens?: number;
+    cache_creation_input_tokens?: number;
+  };
+}> {
+  const attempts = [
+    { model: args.model || args.runtime.model, baseURL: args.runtime.baseURL, apiKey: args.runtime.apiKey },
+    ...(args.runtime.fallback ? [{ model: args.runtime.fallback.model, baseURL: args.runtime.fallback.baseURL, apiKey: args.runtime.fallback.apiKey }] : []),
+  ];
+
+  let lastError: unknown;
+  for (const attempt of attempts) {
+    try {
+      const client = openAIClientFactory(attempt.baseURL, attempt.apiKey);
+      const response = await client.chat.completions.create({
+        model: attempt.model,
+        temperature: 0.2,
+        messages: toOpenAIMessages(args.systemPrompt, args.messages),
+        ...(args.tools.length > 0
+          ? {
+              tools: args.tools.map(t => ({
+                type: 'function' as const,
+                function: {
+                  name: t.name,
+                  description: t.description,
+                  parameters: t.input_schema,
+                },
+              })),
+              tool_choice: 'auto' as const,
+            }
+          : {}),
+      }, { signal: args.signal });
+
+      const msg = response.choices[0]?.message;
+      const blocks: ContentBlock[] = [];
+      if (msg?.content) blocks.push({ type: 'text', text: msg.content });
+      for (const tc of msg?.tool_calls || []) {
+        if (tc.type === 'function') {
+          let parsedInput: unknown = tc.function.arguments;
+          try { parsedInput = JSON.parse(tc.function.arguments || '{}'); } catch {}
+          blocks.push({
+            type: 'tool_use',
+            id: tc.id,
+            name: tc.function.name,
+            input: parsedInput,
+          });
+        }
+      }
+      return {
+        content: blocks,
+        usage: {
+          input_tokens: response.usage?.prompt_tokens ?? 0,
+          output_tokens: response.usage?.completion_tokens ?? 0,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+        },
+      };
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
+}
+
+function toOpenAIMessages(
+  systemPrompt: string,
+  messages: Array<{ role: 'user' | 'assistant'; content: ContentBlock[] }>,
+): OpenAI.Chat.Completions.ChatCompletionMessageParam[] {
+  const out: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = [
+    { role: 'system', content: systemPrompt },
+  ];
+
+  for (const message of messages) {
+    const text = message.content
+      .filter(b => b.type === 'text' && typeof b.text === 'string')
+      .map(b => b.text as string)
+      .join('\n');
+
+    const toolUses = message.content.filter(
+      (b): b is { type: 'tool_use'; id: string; name: string; input: unknown } & Record<string, unknown> => b.type === 'tool_use',
+    );
+    const toolResults = message.content.filter(
+      (b): b is { type: 'tool_result'; tool_use_id: string; content: unknown; is_error?: boolean } & Record<string, unknown> => b.type === 'tool_result',
+    );
+
+    if (message.role === 'assistant') {
+      out.push({
+        role: 'assistant',
+        content: text || null,
+        ...(toolUses.length > 0 ? {
+          tool_calls: toolUses.map(use => ({
+            id: use.id,
+            type: 'function' as const,
+            function: {
+              name: use.name,
+              arguments: JSON.stringify(use.input ?? {}),
+            },
+          })),
+        } : {}),
+      });
+      continue;
+    }
+
+    if (toolResults.length > 0) {
+      for (const result of toolResults) {
+        out.push({
+          role: 'tool',
+          tool_call_id: result.tool_use_id,
+          content: asStringIfNotObject(result.content),
+        });
+      }
+      if (text) out.push({ role: 'user', content: text });
+      continue;
+    }
+
+    out.push({ role: 'user', content: text });
+  }
+
+  return out;
+}
+
 /**
  * Merge two AbortSignals into one. Fires when either source aborts. No-op
  * polyfill when AbortSignal.any isn't available yet (Node ≥ 20 has it).
@@ -706,5 +858,13 @@ export const __testing = {
   persistToolExecComplete,
   persistToolExecFailed,
   asStringIfNotObject,
+  toOpenAIMessages,
+  runOpenAICompatibleTurn,
+  setOpenAIClientFactory(factory: typeof createOpenAICompatibleClient) {
+    openAIClientFactory = factory;
+  },
+  resetOpenAIClientFactory() {
+    openAIClientFactory = createOpenAICompatibleClient;
+  },
   DEFAULT_MODEL,
 };

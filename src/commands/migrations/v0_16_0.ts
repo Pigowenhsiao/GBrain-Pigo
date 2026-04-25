@@ -2,7 +2,7 @@
  * v0.16.0 migration orchestrator — Subagent runtime schema.
  *
  * Adds three tables for durable LLM agent loops:
- *   - subagent_messages        Anthropic message-block persistence
+ *   - subagent_messages        subagent message-block persistence
  *   - subagent_tool_executions Two-phase tool ledger (pending/complete/failed)
  *   - subagent_rate_leases     Lease-based concurrency cap
  *
@@ -123,7 +123,7 @@ export const v0_16_0: Migration = {
   featurePitch: {
     headline: 'Durable LLM agents land in the brain — survive crashes, sleeps, and worker restarts.',
     description:
-      'v0.16.0 adds the subagent runtime: run long-running, fan-out Anthropic LLM loops ' +
+      'v0.16.0 adds the subagent runtime: run long-running, fan-out durable LLM loops ' +
       'as first-class Minion jobs. Crash-resumable turn persistence, two-phase tool ledger, ' +
       'lease-based rate limit, parent-child fan-out with aggregation. Entry points: `gbrain ' +
       'agent run` and `gbrain agent logs`. See docs/guides/plugin-authors.md for shipping ' +
